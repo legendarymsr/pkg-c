@@ -1,0 +1,12 @@
+# GNU hello: the classic first package. Uses the flat <name>.recipe layout.
+name = hello
+version = 2.12.1
+source = https://ftp.gnu.org/gnu/hello/hello-${version}.tar.gz
+sha256 = 8d99142afd92576f30b0cd7cb42a8dc6809998bc5d607d88761f512e26c7db20
+build {
+    ./configure --prefix=/usr
+    make
+    make DESTDIR="$DESTDIR" install
+    # every GNU package ships this shared index; leave it out to avoid conflicts
+    rm -f "$DESTDIR/usr/share/info/dir"
+}

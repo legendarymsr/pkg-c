@@ -1,0 +1,151 @@
+# pkg
+
+A small source-based package manager in C, in the spirit of building
+Linux From Scratch and BLFS by hand. You write a short recipe for each
+package; pkg downloads the source, checks its sha256, builds it into a
+staging directory, installs it into a root, records every file it put
+there, and removes it cleanly later.
+
+It is about 1200 lines of C99 with no dependencies beyond a POSIX libc.
+At runtime it calls `curl`, `tar`, `sha256sum` and `sh`.
+
+## Build and install
+
+```sh
+make
+make test
+make install                  # PREFIX=/usr/local by default
+make install PREFIX=/usr DESTDIR=/tmp/stage
+```
+
+To check memory errors, build with the sanitizers and run the tests:
+
+```sh
+make clean
+make CFLAGS="-O1 -g -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined"
+make test
+```
+
+## Recipes
+
+One plain-text file per package, looked up as `$PKG_PATH/<name>/recipe`
+and then `$PKG_PATH/<name>.recipe`.
+
+```
+name = hello
+version = 2.12.1
+source = https://ftp.gnu.org/gnu/hello/hello-${version}.tar.gz
+sha256 = 8d99142afd92576f30b0cd7cb42a8dc6809998bc5d607d88761f512e26c7db20
+depends = libfoo libbar
+build {
+    ./configure --prefix=/usr
+    make
+    make DESTDIR="$DESTDIR" install
+}
+```
+
+- Lines are `key = value`. Lines starting with `#` and blank lines are ignored.
+- `name`, `version`, `source`, `sha256` and the `build` block are required;
+  `depends` is optional and space-separated.
+- Package names use `a-z 0-9 . _ + -` and cannot start with a dot.
+- `${name}` and `${version}` are expanded in `source`.
+- `build {` starts a raw shell block that ends at a line containing only `}`.
+  It runs with `sh -e -c` inside the unpacked source (or its single top-level
+  directory) with `DESTDIR`, `PKG_NAME` and `PKG_VERSION` set. Install into
+  `$DESTDIR`, never into the live system.
+
+Mistakes are reported with the file and line, for example
+`zlib/recipe:4: sha256 must be 64 hex characters`.
+
+See [examples](examples) for GNU hello, zlib, and libpng (which depends on zlib).
+
+## Commands
+
+```
+pkg install <name>...   build and install packages and missing dependencies
+pkg remove <name>...    remove installed packages
+pkg list                list installed packages and their versions
+pkg files <name>        list the files a package owns
+pkg owner <path>        show which package owns a file
+pkg info <name>         show version, dependencies and install status
+pkg -h, --help          show help
+pkg --version           show the pkg version
+```
+
+`install` always (re)builds the packages you name and builds any dependency
+that is not installed yet, dependencies first. If a different version was
+installed, files the new version no longer ships are removed. Dependency
+cycles are reported with the chain, such as `a -> b -> a`.
+
+`remove` refuses while other installed packages depend on the package, for
+example `libfoo is needed by: app other`. Name them in dependency order,
+`pkg remove app libfoo`, to remove both.
+
+Status lines go to stdout as `==> ...`, errors to stderr as `pkg: ...`, and
+any error gives a non-zero exit status.
+
+## Environment
+
+| Variable    | Meaning                     | Default                    |
+|-------------|-----------------------------|----------------------------|
+| `PKG_ROOT`  | install root                | `/`                        |
+| `PKG_PATH`  | recipe repository           | `$PKG_ROOT/var/db/pkg-repo`|
+| `PKG_DB`    | installed-package database  | `$PKG_ROOT/var/lib/pkg`    |
+| `PKG_CACHE` | downloads and build dirs    | `$PKG_ROOT/var/cache/pkg`  |
+
+All four must be absolute paths. Point `PKG_ROOT` at a scratch directory to
+try things out safely:
+
+```sh
+mkdir -p /tmp/root
+PKG_ROOT=/tmp/root PKG_PATH=$PWD/examples pkg install hello
+PKG_ROOT=/tmp/root pkg files hello
+```
+
+## How it installs
+
+1. Fetch the source into `$PKG_CACHE/src/<name>/` with `curl -fL`, unless a
+   cached copy already matches the sha256. On a mismatch the download is
+   deleted and pkg stops, showing the expected and actual hashes.
+2. Unpack it into a fresh `$PKG_CACHE/work/<name>/` and run the build block.
+   If the build fails, the work directory is kept for debugging.
+3. Walk the staging directory. Paths with `..` components, and anything that
+   would resolve outside `PKG_ROOT`, are refused.
+4. Refuse if any file is already owned by another installed package.
+5. Create directories, following existing symlinks to directories, so a
+   merged-/usr root (`lib -> usr/lib`) keeps its symlinks. Each file is
+   copied to `<path>.pkg-new` with its mode and then renamed into place;
+   symlinks are recreated as symlinks.
+6. Write the database entry and delete the work directory.
+
+Removing deletes the package's files and symlinks (missing ones only give a
+warning), then its directories deepest first, only if they are empty and not
+symlinks. Directories that already existed and belong to no package are
+never recorded, so they are never removed.
+
+## Database
+
+```
+$PKG_DB/.lock           global lock (fcntl), held by install and remove
+$PKG_DB/<name>/version  installed version
+$PKG_DB/<name>/files    files and symlinks, one path per line, relative to the root
+$PKG_DB/<name>/dirs     directories the package owns
+$PKG_DB/<name>/depends  dependencies, one per line
+```
+
+Every file is written to a temporary file, synced, and renamed into place.
+`version` is written last, so a half-written entry never counts as installed.
+If another pkg holds the lock, pkg prints `waiting for another pkg to finish`
+and waits.
+
+## What it does not do
+
+- No binary packages: everything is built from source.
+- No signatures: integrity is the sha256 in the recipe, nothing more.
+- No repository syncing: `PKG_PATH` is a directory you manage, for example a
+  git checkout.
+- No version constraints: `depends` names packages, not versions.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

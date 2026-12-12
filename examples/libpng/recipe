@@ -1,0 +1,11 @@
+# libpng: PNG library. Depends on zlib, which pkg installs first.
+name = libpng
+version = 1.6.50
+source = https://downloads.sourceforge.net/libpng/libpng-${version}.tar.xz
+sha256 = 4df396518620a7aa3651443e87d1b2862e4e88cad135a8b93423e01706232307
+depends = zlib
+build {
+    ./configure --prefix=/usr --disable-static
+    make
+    make DESTDIR="$DESTDIR" install
+}
