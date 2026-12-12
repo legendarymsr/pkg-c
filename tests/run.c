@@ -584,6 +584,94 @@ static void test_sync(void)
 	free(saved);
 }
 
+/* Copy name's test recipe from the scratch repo into dir. */
+static void copy_recipe(const char *dir, const char *name)
+{
+	char *text = slurp(fmt("%s/repo/%s/recipe", tmp, name));
+
+	mkdir_p(fmt("%s/%s", dir, name));
+	put(fmt("%s/%s/recipe", dir, name), text);
+	free(text);
+}
+
+#define MARK(path) "\nmkdir -p \"$DESTDIR/usr/share\"\ncp data.txt \"$DESTDIR/usr/share/" path "\""
+
+static void test_path(void)
+{
+	const char *out = outfile;
+	char local[PATH_MAX], shared[PATH_MAX];
+	int rc;
+
+	puts("== PKG_PATH search");
+	strcpy(local, fmt("%s/path/local", tmp));
+	strcpy(shared, fmt("%s/path/shared", tmp));
+	newroot("path");
+	/* "mine" and "app" exist in both dirs; app 2.0 in local marks a different file. */
+	mkpkg("mine", "1.0", "", MARK("mine-local"), NULL);
+	copy_recipe(local, "mine");
+	mkpkg("mine", "1.0", "", MARK("mine-shared"), NULL);
+	copy_recipe(shared, "mine");
+	mkpkg("theirs", "1.0", "", MARK("theirs"), NULL);
+	copy_recipe(shared, "theirs");
+	mkpkg("app", "2.0", "lib", MARK("app-local"), NULL);
+	copy_recipe(local, "app");
+	mkpkg("app", "1.0", "lib", MARK("app-shared"), NULL);
+	copy_recipe(shared, "app");
+	copy_recipe(shared, "lib");
+
+	setenv("PKG_PATH", fmt("%s:%s", local, shared), 1);
+	rc = pkg(out, MERGE, "install", "mine");
+	check("local recipe overrides the synced one with the same name",
+	      rc == 0 && is_file(fmt("%s/usr/share/mine-local", root)) && !exists(fmt("%s/usr/share/mine-shared", root)));
+	rc = pkg(out, MERGE, "install", "theirs");
+	check("falls through to the synced recipe when not in local",
+	      rc == 0 && is_file(fmt("%s/usr/share/theirs", root)));
+	rc = pkg(out, MERGE, "install", "app");
+	check("dependency is found in the other directory",
+	      rc == 0 && is_file(fmt("%s/usr/lib/libfoo.so.1", root)));
+	check("local app recipe is used, not the synced one",
+	      is_file(fmt("%s/usr/share/app-local", root)) && !exists(fmt("%s/usr/share/app-shared", root)));
+	pkg(NULL, 0, "remove", "mine", "theirs", "app", "lib");
+
+	setenv("PKG_PATH", fmt("%s/path/does-not-exist:%s", tmp, shared), 1);
+	rc = pkg(out, MERGE, "install", "theirs");
+	check("a missing directory in PKG_PATH is skipped", rc == 0);
+	pkg(NULL, 0, "remove", "theirs");
+
+	unsetenv("PKG_PATH");
+	strcpy(local, fmt("%s/var/db/pkg-local", root));
+	mkdir_p(local);
+	mkpkg("mine", "1.0", "", MARK("mine-local"), NULL);
+	copy_recipe(local, "mine");
+	mkdir_p(fmt("%s/var/db/pkg-repo", root));
+	if (rename(shared, fmt("%s/var/db/pkg-repo/recipes", root)) < 0)
+		fatal("cannot move the shared recipes");
+	rc = pkg(out, MERGE, "install", "mine");
+	check("default path searches var/db/pkg-local first",
+	      rc == 0 && is_file(fmt("%s/usr/share/mine-local", root)) && !exists(fmt("%s/usr/share/mine-shared", root)));
+	rc = pkg(out, MERGE, "install", "theirs");
+	check("default path falls through to var/db/pkg-repo/recipes", rc == 0);
+	pkg(NULL, 0, "remove", "mine", "theirs");
+	strcpy(shared, fmt("%s/var/db/pkg-repo/recipes", root));
+
+	rc = pkg(out, MERGE, "install", "nobody");
+	check("missing recipe names the whole search path",
+	      rc != 0 && has(out, fmt("no recipe for 'nobody' in %s/var/db/pkg-local:%s", root, shared)));
+
+	setenv("PKG_PATH", fmt("relative:%s", shared), 1);
+	rc = pkg(out, MERGE, "install", "theirs");
+	check("relative PKG_PATH entry is rejected",
+	      rc != 0 && has(out, "pkg: PKG_PATH entries must be absolute paths"));
+	setenv("PKG_PATH", fmt("%s:relative", shared), 1);
+	check("relative later PKG_PATH entry is rejected", pkg(out, MERGE, "install", "theirs") != 0);
+	setenv("PKG_PATH", fmt("%s:", shared), 1);
+	check("empty PKG_PATH entry is rejected", pkg(out, MERGE, "install", "theirs") != 0);
+	setenv("PKG_PATH", fmt(":%s", shared), 1);
+	check("leading empty PKG_PATH entry is rejected", pkg(out, MERGE, "install", "theirs") != 0);
+
+	setenv("PKG_PATH", fmt("%s/repo", tmp), 1);
+}
+
 int main(int argc, char **argv)
 {
 	const char *want = argc > 1 ? argv[1] : "./pkg";
@@ -616,6 +704,7 @@ int main(int argc, char **argv)
 	test_failures();
 	test_locking();
 	test_sync();
+	test_path();
 
 	printf("\n%d passed, %d failed\n", pass, nfail);
 	cleanup();

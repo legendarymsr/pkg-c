@@ -22,9 +22,11 @@ sudo pkg install vim
 
 `pkg sync` clones this repository into `/var/db/pkg-repo` the first time
 and updates it with `git pull --ff-only` after that. With `PKG_PATH` unset,
-pkg looks for recipes in `/var/db/pkg-repo/recipes`, so every recipe in the
-[recipes](recipes) folder can be installed by name. Run `sudo pkg sync`
-again to get new and updated recipes.
+pkg looks for recipes in `/var/db/pkg-local` first and then in
+`/var/db/pkg-repo/recipes`, so every recipe in the [recipes](recipes)
+folder can be installed by name, and your own recipes in
+`/var/db/pkg-local` take priority. Run `sudo pkg sync` again to get new
+and updated recipes.
 
 Recipes included: curl, fastfetch, git, hello, libpng, vim, zlib and zsh.
 
@@ -37,7 +39,7 @@ make install                  # PREFIX=/usr/local by default
 make install PREFIX=/usr DESTDIR=/tmp/stage
 ```
 
-`make test` compiles `tests/run.c` and runs its 59 checks against the built
+`make test` compiles `tests/run.c` and runs its 71 checks against the built
 `pkg`, in a throwaway root under `/tmp`.
 
 To check memory errors, build with the sanitizers and run the tests:
@@ -50,8 +52,17 @@ make test
 
 ## Recipes
 
-One plain-text file per package, looked up as `$PKG_PATH/<name>/recipe`
-and then `$PKG_PATH/<name>.recipe`.
+One plain-text file per package. `PKG_PATH` is a colon-separated list of
+directories, searched left to right like the shell `PATH`. In each
+directory pkg looks for `<name>/recipe`, then `<name>.recipe`, and the
+first file found wins. Directories that do not exist are skipped.
+Dependencies are looked up the same way, so a recipe in one directory can
+depend on a recipe in another.
+
+When `PKG_PATH` is not set, it is
+`$PKG_ROOT/var/db/pkg-local:$PKG_ROOT/var/db/pkg-repo/recipes`: your own
+recipes first, then the ones `pkg sync` fetched. Every entry must be an
+absolute path, and empty entries are rejected.
 
 ```
 name = hello
@@ -93,10 +104,17 @@ package, as `recipes/<name>/recipe` or `recipes/<name>.recipe`. A new
 recipe added there, by a commit or a pull request, reaches everyone on
 their next `pkg sync`.
 
-pkg looks for recipes in `PKG_PATH`, which defaults to
-`$PKG_ROOT/var/db/pkg-repo/recipes`, the synced copy. To work on a recipe,
-use a checkout of this repository and point `PKG_PATH` at its recipes
-folder:
+To keep a recipe for yourself, without putting it on GitHub, put it in
+`/var/db/pkg-local`. pkg searches that directory before the synced
+recipes, so your recipe is used even if the synced ones have a package
+with the same name, and `pkg sync` never touches it:
+
+```sh
+sudo mkdir -p /var/db/pkg-local/vim
+```
+
+To work on a recipe for the [recipes](recipes) folder instead, use a
+checkout of this repository:
 
 ```sh
 git clone https://github.com/legendarymsr/pkg-c ~/pkg-c
@@ -114,7 +132,7 @@ curl -L https://github.com/vim/vim/archive/refs/tags/v9.2.1514.tar.gz | sha256su
 
 ### 3. Write the recipe
 
-Create `~/pkg-c/recipes/vim/recipe` with this content:
+Create `/var/db/pkg-local/vim/recipe`, or `~/pkg-c/recipes/vim/recipe` for a shared recipe, with this content:
 
 ```
 name = vim
@@ -137,8 +155,8 @@ shell and must install into `$DESTDIR`.
 ### 4. Dependencies
 
 vim needs none. If a package needs another one, list it in `depends`,
-separated by spaces, and give each dependency its own recipe in the same
-folder. Libraries from the base LFS system, such as OpenSSL, do not need
+separated by spaces, and give each dependency its own recipe in
+one of the searched directories. Libraries from the base LFS system, such as OpenSSL, do not need
 to be listed. For example, [libpng](recipes/libpng/recipe) depends on zlib:
 
 ```
@@ -147,14 +165,20 @@ depends = zlib
 
 pkg then builds and installs zlib first when you install libpng.
 
+With a personal recipe, list only the dependencies it needs: anything in
+`recipes/` is still found by the default search.
+
 ### 5. Test in a scratch root
 
 Point `PKG_ROOT` at an empty directory so nothing on the real system is
-touched:
+touched. For a personal recipe, copy it into the scratch root's
+`var/db/pkg-local` and leave `PKG_PATH` unset, which also finds the synced
+recipes for dependencies:
 
 ```sh
-mkdir -p /tmp/pkgroot
-PKG_ROOT=/tmp/pkgroot PKG_PATH=$HOME/pkg-c/recipes ./pkg install vim
+mkdir -p /tmp/pkgroot/var/db/pkg-local/vim
+cp /var/db/pkg-local/vim/recipe /tmp/pkgroot/var/db/pkg-local/vim/recipe
+PKG_ROOT=/tmp/pkgroot ./pkg install vim
 PKG_ROOT=/tmp/pkgroot ./pkg list
 PKG_ROOT=/tmp/pkgroot ./pkg owner /usr/bin/vim
 PKG_ROOT=/tmp/pkgroot ./pkg remove vim
@@ -165,9 +189,21 @@ PKG_ROOT=/tmp/pkgroot ./pkg remove vim
 directory under `/tmp/pkgroot/var/cache/pkg/work/vim/` is kept so you can
 look at it.
 
+For a recipe in a checkout, point `PKG_PATH` at its recipes folder
+instead:
+
+```sh
+PKG_ROOT=/tmp/pkgroot PKG_PATH=$HOME/pkg-c/recipes ./pkg install vim
+```
+
 ### 6. Install for real
 
-Install it straight from your checkout as root:
+A personal recipe in `/var/db/pkg-local` needs nothing else. A recipe in a
+checkout is installed by pointing `PKG_PATH` at its recipes folder:
+
+```sh
+sudo pkg install vim
+```
 
 ```sh
 sudo PKG_PATH=$HOME/pkg-c/recipes pkg install vim
@@ -222,12 +258,12 @@ any error gives a non-zero exit status.
 | Variable    | Meaning                     | Default                    |
 |-------------|-----------------------------|----------------------------|
 | `PKG_ROOT`  | install root                | `/`                        |
-| `PKG_PATH`  | recipe directory            | `$PKG_ROOT/var/db/pkg-repo/recipes`|
+| `PKG_PATH`  | recipe directories, `:`-separated | `$PKG_ROOT/var/db/pkg-local:$PKG_ROOT/var/db/pkg-repo/recipes`|
 | `PKG_REPO`  | git URL used by `pkg sync`  | `https://github.com/legendarymsr/pkg-c.git`|
 | `PKG_DB`    | installed-package database  | `$PKG_ROOT/var/lib/pkg`    |
 | `PKG_CACHE` | downloads and build dirs    | `$PKG_ROOT/var/cache/pkg`  |
 
-`PKG_ROOT`, `PKG_PATH`, `PKG_DB` and `PKG_CACHE` must be absolute paths. Point `PKG_ROOT` at a scratch directory to
+`PKG_ROOT`, `PKG_DB`, `PKG_CACHE` and every `PKG_PATH` entry must be absolute paths. Point `PKG_ROOT` at a scratch directory to
 try things out safely:
 
 ```sh

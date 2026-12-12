@@ -13,15 +13,21 @@ static const char *const keys[NKEYS] = { "name", "version", "source", "sha256", 
 
 static char *find_recipe(const char *name)
 {
-	char *p;
+	char *list = xstrdup(cfg.path), *save, *p;
 	if (!valid_name(name)) die("invalid package name '%s'", name);
-	p = xasprintf("%s/%s/recipe", cfg.path, name);
-	if (access(p, F_OK) == 0) return p;
-	free(p);
-	p = xasprintf("%s/%s.recipe", cfg.path, name);
-	if (access(p, F_OK) == 0) return p;
-	free(p);
+	for (char *dir = strtok_r(list, ":", &save); dir; dir = strtok_r(NULL, ":", &save)) {
+		p = xasprintf("%s/%s/recipe", dir, name);
+		if (access(p, F_OK) == 0) goto found;
+		free(p);
+		p = xasprintf("%s/%s.recipe", dir, name);
+		if (access(p, F_OK) == 0) goto found;
+		free(p);
+	}
+	free(list);
 	die("no recipe for '%s' in %s", name, cfg.path);
+found:
+	free(list);
+	return p;
 }
 
 static int valid_url(const char *s)

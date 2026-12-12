@@ -22,7 +22,8 @@ static const char usage[] =
 	"\n"
 	"environment:\n"
 	"  PKG_ROOT    install root (default /)\n"
-	"  PKG_PATH    recipe directory (default $PKG_ROOT/var/db/pkg-repo/recipes)\n"
+	"  PKG_PATH    recipe directories, colon-separated and searched in order\n"
+	"              (default $PKG_ROOT/var/db/pkg-local:$PKG_ROOT/var/db/pkg-repo/recipes)\n"
 	"  PKG_REPO    git URL for sync (default " PKG_REPO_URL ")\n"
 	"  PKG_DB      package database (default $PKG_ROOT/var/lib/pkg)\n"
 	"  PKG_CACHE   download and build cache (default $PKG_ROOT/var/cache/pkg)\n";
@@ -42,7 +43,13 @@ static void init_config(void)
 	cfg.root = env_path("PKG_ROOT", NULL);
 	n = strlen(cfg.root);
 	while (n && cfg.root[n - 1] == '/') cfg.root[--n] = '\0';
-	cfg.path = env_path("PKG_PATH", "var/db/pkg-repo/recipes");
+	cfg.path = getenv("PKG_PATH") && *getenv("PKG_PATH") ? xstrdup(getenv("PKG_PATH")) :
+		xasprintf("%s/var/db/pkg-local:%s/var/db/pkg-repo/recipes", cfg.root, cfg.root);
+	for (char *p = cfg.path, *e;; p = e + 1) {
+		e = strchr(p, ':');
+		if (*p != '/') die("PKG_PATH entries must be absolute paths");
+		if (!e) break;
+	}
 	cfg.db = env_path("PKG_DB", "var/lib/pkg");
 	cfg.cache = env_path("PKG_CACHE", "var/cache/pkg");
 }
