@@ -59,6 +59,101 @@ Mistakes are reported with the file and line, for example
 
 See [examples](examples) for GNU hello, zlib, and libpng (which depends on zlib).
 
+## Adding a package
+
+This walks through adding vim as an example. Any other package works the same way.
+
+### 1. Find where recipes live
+
+pkg looks for recipes in `PKG_PATH`. If `PKG_PATH` is not set, it uses
+`$PKG_ROOT/var/db/pkg-repo`, which is `/var/db/pkg-repo` for a normal
+install. Each recipe is either `<name>/recipe` or `<name>.recipe` inside
+that directory. For your own recipes, use a directory of your own and point
+`PKG_PATH` at it:
+
+```sh
+mkdir -p ~/pkg-recipes/vim
+```
+
+### 2. Get the sha256 of the source
+
+Download the source tarball and hash it. The first column of the output is
+the sha256:
+
+```sh
+curl -L https://github.com/vim/vim/archive/refs/tags/v9.2.1514.tar.gz | sha256sum
+```
+
+### 3. Write the recipe
+
+Create `~/pkg-recipes/vim/recipe` with this content:
+
+```
+name = vim
+version = 9.2.1514
+source = https://github.com/vim/vim/archive/refs/tags/v${version}.tar.gz
+sha256 = 64e9ac6cd9e3901dd52580ea813cb6e3ff4ae4ecb8eec02a291425777fac0a6b
+build {
+    echo '#define SYS_VIMRC_FILE "/etc/vimrc"' >> src/feature.h
+    ./configure --prefix=/usr
+    make
+    make DESTDIR="$DESTDIR" install
+    ln -sv vim "$DESTDIR/usr/bin/vi"
+}
+```
+
+`${version}` in `source` is replaced by the `version` value, so a new
+release only needs a new `version` and `sha256`. The build block is plain
+shell and must install into `$DESTDIR`.
+
+### 4. Dependencies
+
+vim needs none. If a package needs another one, list it in `depends`,
+separated by spaces, and give each dependency its own recipe in the same
+`PKG_PATH`. For example, [libpng](examples/libpng/recipe) depends on zlib:
+
+```
+depends = zlib
+```
+
+pkg then builds and installs zlib first when you install libpng.
+
+### 5. Test in a scratch root
+
+Point `PKG_ROOT` at an empty directory so nothing on the real system is
+touched:
+
+```sh
+mkdir -p /tmp/pkgroot
+PKG_ROOT=/tmp/pkgroot PKG_PATH=$HOME/pkg-recipes ./pkg install vim
+PKG_ROOT=/tmp/pkgroot ./pkg list
+PKG_ROOT=/tmp/pkgroot ./pkg owner /usr/bin/vim
+PKG_ROOT=/tmp/pkgroot ./pkg remove vim
+```
+
+`list` should show `vim 9.2.1514`, and `owner` should say
+`/usr/bin/vim is owned by vim 9.2.1514`. If the build fails, the work
+directory under `/tmp/pkgroot/var/cache/pkg/work/vim/` is kept so you can
+look at it.
+
+### 6. Install for real
+
+Copy the recipe into the system recipe directory and install as root:
+
+```sh
+sudo mkdir -p /var/db/pkg-repo/vim
+sudo cp ~/pkg-recipes/vim/recipe /var/db/pkg-repo/vim/recipe
+sudo pkg install vim
+pkg list
+pkg owner /usr/bin/vim
+```
+
+To remove it again:
+
+```sh
+sudo pkg remove vim
+```
+
 ## Commands
 
 ```
