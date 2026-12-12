@@ -1,13 +1,32 @@
 # pkg
 
 A small source-based package manager in C, in the spirit of building
-Linux From Scratch and BLFS by hand. You write a short recipe for each
-package; pkg downloads the source, checks its sha256, builds it into a
-staging directory, installs it into a root, records every file it put
-there, and removes it cleanly later.
+Linux From Scratch and BLFS by hand. Each package has a short recipe; the
+recipes live in the [recipes](recipes) folder of this repository and
+`pkg sync` fetches them. pkg downloads the source, checks its sha256,
+builds it into a staging directory, installs it into a root, records every
+file it put there, and removes it cleanly later.
 
 It is about 1200 lines of C99 with no dependencies beyond a POSIX libc.
-At runtime it calls `curl`, `tar`, `sha256sum` and `sh`.
+At runtime it calls `curl`, `tar`, `sha256sum` and `sh`, and `git` for
+`pkg sync`.
+
+## Quick start
+
+```sh
+make
+sudo make install
+sudo pkg sync
+sudo pkg install vim
+```
+
+`pkg sync` clones this repository into `/var/db/pkg-repo` the first time
+and updates it with `git pull --ff-only` after that. With `PKG_PATH` unset,
+pkg looks for recipes in `/var/db/pkg-repo/recipes`, so every recipe in the
+[recipes](recipes) folder can be installed by name. Run `sudo pkg sync`
+again to get new and updated recipes.
+
+Recipes included: curl, fastfetch, git, hello, libpng, vim, zlib and zsh.
 
 ## Build and install
 
@@ -18,7 +37,7 @@ make install                  # PREFIX=/usr/local by default
 make install PREFIX=/usr DESTDIR=/tmp/stage
 ```
 
-`make test` compiles `tests/run.c` and runs its 50 checks against the built
+`make test` compiles `tests/run.c` and runs its 59 checks against the built
 `pkg`, in a throwaway root under `/tmp`.
 
 To check memory errors, build with the sanitizers and run the tests:
@@ -60,7 +79,8 @@ build {
 Mistakes are reported with the file and line, for example
 `zlib/recipe:4: sha256 must be 64 hex characters`.
 
-See [examples](examples) for GNU hello, zlib, and libpng (which depends on zlib).
+See [recipes](recipes) for real examples, such as [libpng](recipes/libpng/recipe),
+which depends on zlib.
 
 ## Adding a package
 
@@ -68,14 +88,19 @@ This walks through adding vim as an example. Any other package works the same wa
 
 ### 1. Find where recipes live
 
-pkg looks for recipes in `PKG_PATH`. If `PKG_PATH` is not set, it uses
-`$PKG_ROOT/var/db/pkg-repo`, which is `/var/db/pkg-repo` for a normal
-install. Each recipe is either `<name>/recipe` or `<name>.recipe` inside
-that directory. For your own recipes, use a directory of your own and point
-`PKG_PATH` at it:
+Recipes live in the [recipes](recipes) folder of this repository, one per
+package, as `recipes/<name>/recipe` or `recipes/<name>.recipe`. A new
+recipe added there, by a commit or a pull request, reaches everyone on
+their next `pkg sync`.
+
+pkg looks for recipes in `PKG_PATH`, which defaults to
+`$PKG_ROOT/var/db/pkg-repo/recipes`, the synced copy. To work on a recipe,
+use a checkout of this repository and point `PKG_PATH` at its recipes
+folder:
 
 ```sh
-mkdir -p ~/pkg-recipes/vim
+git clone https://github.com/legendarymsr/pkg-c ~/pkg-c
+mkdir -p ~/pkg-c/recipes/vim
 ```
 
 ### 2. Get the sha256 of the source
@@ -89,7 +114,7 @@ curl -L https://github.com/vim/vim/archive/refs/tags/v9.2.1514.tar.gz | sha256su
 
 ### 3. Write the recipe
 
-Create `~/pkg-recipes/vim/recipe` with this content:
+Create `~/pkg-c/recipes/vim/recipe` with this content:
 
 ```
 name = vim
@@ -113,7 +138,8 @@ shell and must install into `$DESTDIR`.
 
 vim needs none. If a package needs another one, list it in `depends`,
 separated by spaces, and give each dependency its own recipe in the same
-`PKG_PATH`. For example, [libpng](examples/libpng/recipe) depends on zlib:
+folder. Libraries from the base LFS system, such as OpenSSL, do not need
+to be listed. For example, [libpng](recipes/libpng/recipe) depends on zlib:
 
 ```
 depends = zlib
@@ -128,7 +154,7 @@ touched:
 
 ```sh
 mkdir -p /tmp/pkgroot
-PKG_ROOT=/tmp/pkgroot PKG_PATH=$HOME/pkg-recipes ./pkg install vim
+PKG_ROOT=/tmp/pkgroot PKG_PATH=$HOME/pkg-c/recipes ./pkg install vim
 PKG_ROOT=/tmp/pkgroot ./pkg list
 PKG_ROOT=/tmp/pkgroot ./pkg owner /usr/bin/vim
 PKG_ROOT=/tmp/pkgroot ./pkg remove vim
@@ -141,12 +167,10 @@ look at it.
 
 ### 6. Install for real
 
-Copy the recipe into the system recipe directory and install as root:
+Install it straight from your checkout as root:
 
 ```sh
-sudo mkdir -p /var/db/pkg-repo/vim
-sudo cp ~/pkg-recipes/vim/recipe /var/db/pkg-repo/vim/recipe
-sudo pkg install vim
+sudo PKG_PATH=$HOME/pkg-c/recipes pkg install vim
 pkg list
 pkg owner /usr/bin/vim
 ```
@@ -157,6 +181,11 @@ To remove it again:
 sudo pkg remove vim
 ```
 
+### 7. Share it
+
+Commit the recipe and open a pull request. Once it is merged, anyone can
+get it with `sudo pkg sync` and `sudo pkg install <name>`.
+
 ## Commands
 
 ```
@@ -166,6 +195,7 @@ pkg list                list installed packages and their versions
 pkg files <name>        list the files a package owns
 pkg owner <path>        show which package owns a file
 pkg info <name>         show version, dependencies and install status
+pkg sync                clone or update the recipe repository with git
 pkg -h, --help          show help
 pkg --version           show the pkg version
 ```
@@ -179,6 +209,11 @@ cycles are reported with the chain, such as `a -> b -> a`.
 example `libfoo is needed by: app other`. Name them in dependency order,
 `pkg remove app libfoo`, to remove both.
 
+`sync` clones `PKG_REPO` into `$PKG_ROOT/var/db/pkg-repo` with
+`git clone --depth 1`, or runs `git pull --ff-only` there if it is already a
+checkout. It holds the same lock as install and remove. It always updates
+that checkout, even when `PKG_PATH` points somewhere else.
+
 Status lines go to stdout as `==> ...`, errors to stderr as `pkg: ...`, and
 any error gives a non-zero exit status.
 
@@ -187,16 +222,17 @@ any error gives a non-zero exit status.
 | Variable    | Meaning                     | Default                    |
 |-------------|-----------------------------|----------------------------|
 | `PKG_ROOT`  | install root                | `/`                        |
-| `PKG_PATH`  | recipe repository           | `$PKG_ROOT/var/db/pkg-repo`|
+| `PKG_PATH`  | recipe directory            | `$PKG_ROOT/var/db/pkg-repo/recipes`|
+| `PKG_REPO`  | git URL used by `pkg sync`  | `https://github.com/legendarymsr/pkg-c.git`|
 | `PKG_DB`    | installed-package database  | `$PKG_ROOT/var/lib/pkg`    |
 | `PKG_CACHE` | downloads and build dirs    | `$PKG_ROOT/var/cache/pkg`  |
 
-All four must be absolute paths. Point `PKG_ROOT` at a scratch directory to
+`PKG_ROOT`, `PKG_PATH`, `PKG_DB` and `PKG_CACHE` must be absolute paths. Point `PKG_ROOT` at a scratch directory to
 try things out safely:
 
 ```sh
 mkdir -p /tmp/root
-PKG_ROOT=/tmp/root PKG_PATH=$PWD/examples pkg install hello
+PKG_ROOT=/tmp/root PKG_PATH=$PWD/recipes pkg install hello
 PKG_ROOT=/tmp/root pkg files hello
 ```
 
@@ -240,8 +276,10 @@ and waits.
 
 - No binary packages: everything is built from source.
 - No signatures: integrity is the sha256 in the recipe, nothing more.
-- No repository syncing: `PKG_PATH` is a directory you manage, for example a
-  git checkout.
+- No binary or partial syncing: `pkg sync` is a plain `git clone` or
+  `git pull` of this repository, so it needs `git` and network access.
+- No automatic upgrades: after a sync, `pkg install <name>` rebuilds a
+  package at the new recipe version, but nothing upgrades by itself.
 - No version constraints: `depends` names packages, not versions.
 
 ## License

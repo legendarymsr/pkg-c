@@ -501,6 +501,89 @@ static void test_locking(void)
 	check("waiting message is printed once", count_lines_with(lock2, "waiting") == 1);
 }
 
+/* Run git with a NULL-terminated argument list; fatal on failure. */
+static void git(const char *dir, ...)
+{
+	char *argv[16] = { "git", "-C", (char *)dir };
+	int n = 3;
+	va_list ap;
+
+	va_start(ap, dir);
+	while (n < 15 && (argv[n] = va_arg(ap, char *)))
+		n++;
+	va_end(ap);
+	argv[n] = NULL;
+	if (reap(spawn(argv, NULL, 0)) != 0)
+		fatal("git %s failed in %s", argv[3], dir);
+}
+
+/* Commit name's test recipe from the scratch repo into the upstream git repo. */
+static void publish(const char *up, const char *name, const char *msg)
+{
+	char *text = slurp(fmt("%s/repo/%s/recipe", tmp, name));
+
+	mkdir_p(fmt("%s/recipes/%s", up, name));
+	put(fmt("%s/recipes/%s/recipe", up, name), text);
+	free(text);
+	git(up, "add", "recipes", (char *)NULL);
+	git(up, "commit", "-q", "-m", msg, (char *)NULL);
+}
+
+static void test_sync(void)
+{
+	const char *out = outfile;
+	char up[PATH_MAX], *saved = strdup(getenv("PKG_PATH"));
+	int rc;
+
+	puts("== sync");
+	strcpy(up, fmt("%s/upstream", tmp));
+	newroot("sync");
+	if (!saved)
+		fatal("out of memory");
+	setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
+	setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
+	setenv("GIT_AUTHOR_NAME", "test", 1);
+	setenv("GIT_AUTHOR_EMAIL", "test@example.org", 1);
+	setenv("GIT_COMMITTER_NAME", "test", 1);
+	setenv("GIT_COMMITTER_EMAIL", "test@example.org", 1);
+	mkdir_p(up);
+	git(up, "init", "-q", (char *)NULL);
+	mkpkg("synced", "1.0", "",
+	      "\nmkdir -p \"$DESTDIR/usr/share\"\n"
+	      "cp data.txt \"$DESTDIR/usr/share/synced\"", NULL);
+	publish(up, "synced", "add synced 1.0");
+	unsetenv("PKG_PATH");
+	setenv("PKG_REPO", fmt("file://%s", up), 1);
+
+	rc = pkg(out, MERGE, "sync");
+	check("first sync clones the repository", rc == 0 && has(out, "==> Cloning file://"));
+	check("clone lands in var/db/pkg-repo", is_file(fmt("%s/var/db/pkg-repo/recipes/synced/recipe", root)));
+	pkg(out, 0, "info", "synced");
+	check("default PKG_PATH finds synced recipes", has(out, "version:   1.0"));
+	rc = pkg(out, MERGE, "install", "synced");
+	check("install a synced package by name", rc == 0 && same(fmt("%s/usr/share/synced", root), "synced 1.0"));
+	mkpkg("synced", "2.0", "",
+	      "\nmkdir -p \"$DESTDIR/usr/share\"\n"
+	      "cp data.txt \"$DESTDIR/usr/share/synced\"", NULL);
+	publish(up, "synced", "update synced to 2.0");
+	rc = pkg(out, MERGE, "sync");
+	check("second sync pulls the update", rc == 0 && has(out, "==> Updating"));
+	pkg(out, 0, "info", "synced");
+	check("pulled recipe is the new version",
+	      has(fmt("%s/var/db/pkg-repo/recipes/synced/recipe", root), "version = 2.0"));
+	pkg(NULL, MERGE, "install", "synced");
+	check("upgrade from the synced recipe", same(fmt("%s/usr/share/synced", root), "synced 2.0"));
+	pkg(NULL, 0, "remove", "synced");
+	setenv("PKG_REPO", fmt("file://%s/missing", tmp), 1);
+	newroot("sync-bad");
+	rc = pkg(out, MERGE, "sync");
+	check("sync from a missing repository fails", rc != 0 && has(out, "pkg: git failed"));
+	check("extra arguments to sync are refused", pkg(NULL, 0, "sync", "x") != 0);
+	unsetenv("PKG_REPO");
+	setenv("PKG_PATH", saved, 1);
+	free(saved);
+}
+
 int main(int argc, char **argv)
 {
 	const char *want = argc > 1 ? argv[1] : "./pkg";
@@ -532,6 +615,7 @@ int main(int argc, char **argv)
 	test_merged_usr();
 	test_failures();
 	test_locking();
+	test_sync();
 
 	printf("\n%d passed, %d failed\n", pass, nfail);
 	cleanup();

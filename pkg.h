@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #define PKG_RELEASE "0.1.0"
+#define PKG_REPO_URL "https://github.com/legendarymsr/pkg-c.git"
 #define PLURAL(n) ((n) == 1 ? "" : "s")
 
 #if defined(__GNUC__)

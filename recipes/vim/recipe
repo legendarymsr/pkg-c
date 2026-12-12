@@ -1,0 +1,12 @@
+# vim: the Vi IMproved text editor
+name = vim
+version = 9.2.1514
+source = https://github.com/vim/vim/archive/refs/tags/v${version}.tar.gz
+sha256 = 64e9ac6cd9e3901dd52580ea813cb6e3ff4ae4ecb8eec02a291425777fac0a6b
+build {
+    echo '#define SYS_VIMRC_FILE "/etc/vimrc"' >> src/feature.h
+    ./configure --prefix=/usr
+    make
+    make DESTDIR="$DESTDIR" install
+    ln -sv vim "$DESTDIR/usr/bin/vi"
+}
