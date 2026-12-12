@@ -20,10 +20,13 @@ install: pkg
 	cp pkg $(DESTDIR)$(BINDIR)/pkg
 	chmod 755 $(DESTDIR)$(BINDIR)/pkg
 
-test: pkg
-	sh tests/run.sh ./pkg
+tests/run: tests/run.c
+	$(CC) $(WARNFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/run.c
+
+test: pkg tests/run
+	tests/run ./pkg
 
 clean:
-	rm -f pkg $(OBJ)
+	rm -f pkg $(OBJ) tests/run
 
 .PHONY: all install test clean

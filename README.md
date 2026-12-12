@@ -18,6 +18,9 @@ make install                  # PREFIX=/usr/local by default
 make install PREFIX=/usr DESTDIR=/tmp/stage
 ```
 
+`make test` compiles `tests/run.c` and runs its 50 checks against the built
+`pkg`, in a throwaway root under `/tmp`.
+
 To check memory errors, build with the sanitizers and run the tests:
 
 ```sh
